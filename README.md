@@ -1,644 +1,544 @@
-# PixelChat — Secure Group Quest v2.0
+# PixelChat
 
-> **🌐 Live Deployment:** [https://10.1.75.51:3269/](https://10.1.75.51:3269/)
+### Distributed, encrypted and gamified real-time messaging platform
 
-A **real-time, secure, gamified group chat** built with **FastAPI WebSockets** (Python backend) and **Vanilla HTML/CSS/JS** (no frameworks), styled with a retro 8-bit pixel aesthetic. All messages are **end-to-end encrypted** using AES-GCM via the browser's Web Crypto API, **digitally signed** with ECDSA-P256, and **persisted encrypted** in an SQLite database with HMAC-SHA256 tamper detection.
+PixelChat is a full-stack real-time chat application that combines browser-based cryptography, event-driven communication, distributed backend infrastructure, performance engineering and a retro 8-bit gaming experience.
 
----
+The application is built with **Python, FastAPI, WebSockets, Go, Valkey, SQLite and vanilla JavaScript**. It provides an interactive messaging interface alongside a custom, health-aware Go load balancer, an optimized HTTP benchmarking path, a database proxy and a configurable concurrent load generator.
 
-## Table of Contents
+PixelChat was developed as a computer systems project to explore how real-time communication, network protocols, concurrency, persistent state, cryptography and performance optimization interact in a multi-server application.
 
-1. [Features](#features)
-2. [Tech Stack](#tech-stack)
-3. [Architecture](#architecture)
-4. [Security & Encryption](#security--encryption)
-5. [Database Design](#database-design)
-6. [Gamification System](#gamification-system)
-7. [WebSocket Message Protocol](#websocket-message-protocol)
-8. [REST API Reference](#rest-api-reference)
-9. [File Attachment Support](#file-attachment-support)
-10. [Message Receipt System](#message-receipt-system)
-11. [Project Structure](#project-structure)
-12. [Environment Configuration](#environment-configuration)
-13. [Quick Start (Local)](#quick-start-local)
-14. [Multi-Machine Deployment](#multi-machine-deployment)
+## Table of contents
 
----
+- [Features](#features)
+- [Technology stack](#technology-stack)
+- [System architecture](#system-architecture)
+- [Load balancing and performance engineering](#load-balancing-and-performance-engineering)
+- [Cryptography and security](#cryptography-and-security)
+- [Gamification](#gamification)
+- [API reference](#api-reference)
+- [Project structure](#project-structure)
+- [Getting started](#getting-started)
+- [Distributed deployment](#distributed-deployment)
+- [Load testing and benchmarks](#load-testing-and-benchmarks)
+- [Limitations and future improvements](#limitations-and-future-improvements)
+- [Contributing](#contributing)
 
 ## Features
 
-### 🔐 Security & Encryption
+### Real-time communication
 
-- **AES-GCM 256-bit Encryption** — Every message (text, file, voice) is encrypted in the browser before being sent. The server never sees plaintext.
-- **ECDSA-P256 Digital Signatures** — Each user generates a per-session key pair on login. Every outgoing message is signed with the private key. The server verifies the signature on every incoming message.
-- **HMAC-SHA256 Database Tamper Detection** — Each stored record has an HMAC digest computed over `(ciphertext + iv)`. On history load, all records are re-verified and tampered rows are flagged `🚨 TAMPERED`.
-- **Security Badge Per Message** — Each message bubble displays one of: `🔒✓ VERIFIED`, `⚠ SIG INVALID`, or `🚨 TAMPERED` based on server-side verification.
-- **TLS/HTTPS + WSS** — Both frontend and backend run with self-signed SSL certificates (`cert.pem` / `key.pem`) so the Web Crypto API is available in all browsers (requires HTTPS context).
-- **bcrypt Password Hashing** — User passwords are hashed with bcrypt (salted) before storage. The plaintext password is never stored.
-- **One-Time Session Tokens** — After login or register, the server issues a single-use opaque token (`secrets.token_hex(32)`). The token is consumed when the WebSocket connection is established, preventing replay attacks.
-- **Whisper (Private Message) Privacy** — Private messages sent via `/w @username` are stored in the DB but only returned to the sender and recipient in history queries.
+- Real-time, bidirectional messaging over WebSockets.
+- Public and private rooms with unique six-character room codes.
+- Room discovery, search, themed room avatars and join-by-code functionality.
+- Live user presence, join and leave notifications, and typing indicators.
+- Direct whispers using the `/w @username message` command.
+- Threaded replies with quoted message previews and @mentions.
+- Message editing within five minutes and message deletion.
+- Optimistic client rendering and message delivery status indicators.
+- Connection status feedback and automatic reconnect with exponential backoff.
 
-### 💬 Messaging Features
+### Multimedia and user experience
 
-- **Real-time WebSocket Broadcasting** — Messages are broadcast instantly to all connected users in a room.
-- **Optimistic UI** — Sender's own message appears immediately without waiting for server echo.
-- **Threaded Replies** — Reply to any specific message with a quoted preview bubble. Stored as `reply_to` (msg_id reference) in the database.
-- **Whispers / Private Messages** — Type `/w @username <message>` to send an end-to-end encrypted private message only visible to the target user.
-- **@Mentions** — Type `@username` in a message to highlight the mentioned user's bubble with a glow effect and play a mention sound effect.
-- **Edit Messages** — Senders can edit their own messages within a 5-minute window. The edit is re-encrypted, re-signed, and broadcast to the room.
-- **Delete / Unsend Messages** — Senders can permanently delete their own messages. A tombstone event is broadcast and the message is soft-deleted in the DB (ciphertext cleared).
-- **Typing Indicator** — Shows "username is typing…" with an animated pixel-dot animation when another user is composing a message. Auto-clears after 2 seconds.
-- **Emoji Picker** — A quick-react panel with 28 common emojis inserted at cursor position.
-- **Voice Memos** — Hold-to-record in-app audio messages using the MediaRecorder API. Recordings are encrypted and sent as file attachments.
+- File attachments, including images, videos, audio and documents.
+- Inline media previews and downloadable file cards.
+- In-browser voice recording and encrypted voice-message payloads.
+- An emoji picker, retro sound effects, pixel-inspired avatars and animated interface elements.
+- A lightweight, framework-free single-page frontend with login, lobby and chat screens.
 
-### 🏠 Room Management
+### Accounts and progression
 
-- **Multi-Room Support** — Unlimited rooms, each identified by a unique 6-character alphanumeric code (e.g., `XKJ3P9`).
-- **Create Public or Private Rooms** — Public rooms appear in the lobby browse list. Private rooms are accessible only via their code.
-- **Room Avatar** — Each room has its own emoji avatar (Castle, Volcano, Arena, Arcade, Tavern, etc.).
-- **Join by Code** — Users can join any room (including private ones) by entering the 6-character code directly.
-- **Room Search** — Live search/filter the public room list in the lobby.
-- **Creator Privileges** — The room creator (👑) can:
-  - 🧹 **Clear History** — Delete all chat messages for the room from the database.
-  - 🗑️ **Delete Room** — Permanently remove the room and all its messages.
-- **Live Online Count** — Each room card shows the current number of online players.
+- Persistent user accounts backed by SQLite.
+- Password hashing with bcrypt and one-time WebSocket session tokens.
+- Twelve selectable user avatars and themed room avatars.
+- Room-owner actions for removing rooms and clearing their history.
+- Persistent experience points (XP), six progression ranks, activity rewards and streak bonuses.
 
-### 👤 User Accounts & Authentication
+### Systems engineering
 
-- **Persistent User Accounts** — Users register with a username, password, and avatar. Accounts persist across sessions.
-- **bcrypt Login / Register** — Passwords are hashed with bcrypt. Server validates against the stored hash.
-- **Avatar Picker** — 12 pre-built pixel avatars: Wizard, Robot, Ninja, Astronaut, Dragon, Hero, Alien, Cyber, Fox, Owl, Bear, Lion.
-- **Username Validation** — 1–20 characters, alphanumeric + underscore only. Case-insensitive uniqueness enforced.
-- **Logout** — Cleanly returns user to login screen without losing the session state.
-- **Token Refresh** — Returning to lobby (after leaving a room) issues a new one-time token without requiring re-login.
+- Custom Go reverse-proxy load balancer with adaptive backend selection.
+- Periodic backend health and utilization monitoring.
+- Concurrent fan-out writes for the HTTP load-test message endpoint.
+- Backend overload protection, connection reuse and request tracking.
+- Valkey-backed room-message storage with atomic deduplication and batching.
+- A shared SQLite database proxy for user, room and session operations.
+- Asynchronous database writes, cached feed snapshots and compression for HTTP benchmarks.
+- Concurrent Go load generator, recorded experiment data and Python plotting tools.
 
-### 🎮 Gamification
+## Technology stack
 
-- **XP System** — Earn XP for all in-app actions (see [Gamification System](#gamification-system)).
-- **6 Rank Tiers** — Newbie → Squire → Knight → Champion → Warlord → Legend.
-- **Message Streak Bonus** — Every 10th consecutive message earns +25 XP bonus.
-- **Passive XP (Heartbeat)** — Earn +5 XP per minute spent in a room.
-- **Level-Up Toast** — Animated retro "★ LEVEL UP! ★" toast popup on rank promotion.
-- **XP Progress Bar** — Visual XP bar displayed in both the lobby header and the chat sidebar.
-- **Floating XP Toasts** — Each XP gain triggers a floating "+10 XP" notification.
-- **XP Persistence** — XP is stored in the database and persists across all sessions and rooms.
+| Layer | Technologies |
+| --- | --- |
+| Frontend | HTML5, CSS3, vanilla JavaScript, Web Crypto API, MediaRecorder API |
+| Application API | Python, FastAPI, Uvicorn, asyncio, ASGI |
+| Real-time communication | WebSocket, JSON event messages, HTTPS/WSS |
+| Reverse proxy and routing | Go, goroutines, atomic operations, HTTP reverse proxy |
+| Storage | SQLite, Valkey, database proxy |
+| Cryptography | AES-256-GCM, ECDSA P-256, HMAC-SHA256, bcrypt |
+| Monitoring | psutil, backend health/status endpoints, latency percentiles |
+| Benchmarking | Go concurrent HTTP generator, CSV/JSON result collection |
+| Data visualization | Python, Matplotlib, pandas, NumPy |
+| Deployment | Shell scripts, environment configuration, TLS certificates |
 
-### 📎 Media & Files
+## System architecture
 
-- **File Attachments** — Attach images, videos, audio, PDFs, ZIP files, and any generic file.
-- **Inline Rendering** — Images render as inline thumbnails; videos and audio play inline in the chat.
-- **Voice Memos** — Record audio directly in-browser; encrypted and sent as `.webm` attachments.
-- **Upload API** — Files are uploaded via `POST /upload` before the message is sent, and the resulting URL is embedded in the encrypted message payload.
+PixelChat supports a single-server development deployment and a distributed experimental setup with a frontend host, a Go load balancer, three FastAPI backend instances and a shared database service.
 
-### 🔄 Persistence & History
-
-- **Unlimited Message History** — All messages are persisted in the SQLite database and delivered to new joiners on connect.
-- **Encrypted at Rest** — Only the AES-GCM ciphertext is stored, never the plaintext.
-- **HMAC Tamper Detection** — Every message has an HMAC digest that is re-verified when history is loaded.
-- **Soft Delete** — Deleted messages keep their DB row but have ciphertext cleared and `is_deleted=1`.
-- **Edit Tracking** — Edited messages store a new ciphertext and mark `is_edited=1`.
-- **Whisper Filtering** — History queries filter whispers so each user only receives messages they are party to.
-
-### 📡 Connection & UX
-
-- **Connection Status Indicator** — Live `🟢 ONLINE` / `🔴 OFFLINE` / `🟡 RECONNECTING` badge in the header.
-- **Auto-Reconnect with Exponential Backoff** — Disconnections are automatically retried with 1s → 10s delay.
-- **Multi-Tab Support** — Multiple browser tabs with the same account are handled correctly (join/leave events deduplicated; user list shows one entry per unique username).
-- **Delivery Receipts** — Each outgoing message gets a receipt emoji (😴 Sent / 😃 Partial / 😎 Delivered) from the server.
-- **Security Certificate Onboarding Overlay** — If the browser blocks the backend's self-signed cert, a friendly overlay guides the user through accepting it without leaving the page.
-- **Scanline + Pixel Background** — Retro CRT scanline overlay and animated pixel grid backgrounds.
-
----
-
-## Tech Stack
-
-| Layer        | Technology                                                                 |
-|--------------|----------------------------------------------------------------------------|
-| **Backend**  | Python 3.11+ · FastAPI · Uvicorn (ASGI) · SQLite3 · asyncio               |
-| **Security** | `cryptography` (ECDSA-P256) · `bcrypt` · `hmac` · `secrets` · `hashlib`   |
-| **Frontend** | HTML5 · Vanilla CSS · Vanilla JS (no frameworks, no build step)            |
-| **Crypto**   | Web Crypto API (`SubtleCrypto`) — AES-GCM 256-bit + ECDSA-P256            |
-| **Protocol** | WebSockets (RFC 6455) `wss://` · REST HTTP/HTTPS                           |
-| **Database** | SQLite (via Python built-in `sqlite3`)                                     |
-| **Fonts**    | Press Start 2P · VT323 (Google Fonts)                                      |
-| **TLS**      | Self-signed RSA-2048 certificate via Python `cryptography` library         |
-
----
-
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                          Machine (Server Host)                               │
-│                                                                              │
-│  ┌───────────────────────────┐       ┌───────────────────────────────────┐  │
-│  │   Frontend Server         │       │     Backend Server (FastAPI)      │  │
-│  │   client/serve.py         │       │     server/server.py              │  │
-│  │   https://0.0.0.0:3269    │       │     wss://0.0.0.0:PORT/ws         │  │
-│  │                           │       │                                   │  │
-│  │   Serves (HTTPS):         │       │   REST Endpoints:                 │  │
-│  │   ├── index.html          │       │   ├── POST /register              │  │
-│  │   ├── style.css           │       │   ├── POST /login                 │  │
-│  │   ├── app.js              │       │   ├── POST /refresh-token         │  │
-│  │   ├── config.js           │       │   ├── GET  /rooms                 │  │
-│  │   └── sounds/             │       │   ├── POST /rooms                 │  │
-│  │                           │       │   ├── GET  /rooms/{id}            │  │
-│  └───────────────────────────┘       │   ├── DELETE /rooms/{id}          │  │
-│                                      │   ├── DELETE /rooms/{id}/history  │  │
-│                                      │   ├── POST /upload                │  │
-│                                      │   ├── GET  /uploads/<file>        │  │
-│                                      │   ├── GET  /group-key             │  │
-│                                      │   ├── GET  /users/{name}/xp       │  │
-│                                      │   └── GET  /health                │  │
-│                                      │                                   │  │
-│                                      │   WebSocket /ws:                  │  │
-│                                      │   ├── join (token auth)           │  │
-│                                      │   ├── message (encrypt+sign)      │  │
-│                                      │   ├── typing                      │  │
-│                                      │   ├── edit_message                │  │
-│                                      │   ├── delete_message              │  │
-│                                      │   ├── heartbeat (XP)              │  │
-│                                      │   └── clear_room_history          │  │
-│                                      │                                   │  │
-│                                      │   ConnectionManager:              │  │
-│                                      │   ├── Multi-room WS registry      │  │
-│                                      │   ├── broadcast_to_room()         │  │
-│                                      │   ├── send_to_user_in_room()      │  │
-│                                      │   └── get_room_users()            │  │
-│                                      │                                   │  │
-│                                      │   Database (SQLite):              │  │
-│                                      │   ├── messages (encrypted+HMAC)   │  │
-│                                      │   ├── users (bcrypt hashes + XP)  │  │
-│                                      │   ├── rooms                       │  │
-│                                      │   └── user_keys (ECDSA JWKs)      │  │
-│                                      └───────────────────────────────────┘  │
-└──────────────────────────────┬───────────────────────────────────────────────┘
-                               │ HTTPS / WSS (TLS)
-              ┌────────────────┼───────────────────┐
-              │                │                   │
-       ┌──────┴──────┐  ┌──────┴──────┐   ┌───────┴──────┐
-       │  Browser 1  │  │  Browser 2  │   │  Browser N   │
-       │  (Player)   │  │  (Player)   │   │  (Player)    │
-       └─────────────┘  └─────────────┘   └──────────────┘
+```mermaid
+flowchart TD
+    U["Browser clients"] --> F["Frontend static server"]
+    U -->|"REST / WebSocket"| LB["Go reverse-proxy load balancer"]
+    G["Go load generator"] -->|"HTTP benchmark requests"| LB
+    LB --> B1["FastAPI backend 1"]
+    LB --> B2["FastAPI backend 2"]
+    LB --> B3["FastAPI backend 3"]
+    B1 --> V1["Local Valkey"]
+    B2 --> V2["Local Valkey"]
+    B3 --> V3["Local Valkey"]
+    B1 --> D["Shared database service / SQLite"]
+    B2 -->|"Database proxy"| D
+    B3 -->|"Database proxy"| D
+    B1 --> L1["Local benchmark feed and SQLite"]
+    B2 --> L2["Local benchmark feed and SQLite"]
+    B3 --> L3["Local benchmark feed and SQLite"]
 ```
 
-### Component Responsibilities
+### Component responsibilities
 
-| Component | File | Role |
-|---|---|---|
-| **Backend Server** | `server/server.py` | FastAPI app: WebSocket hub, auth, room management, XP, ECDSA verification |
-| **Database Layer** | `server/db.py` | SQLite CRUD, HMAC computation/verification, schema migrations |
-| **Frontend Client** | `client/app.js` | WebSocket client, SubtleCrypto encryption, gamification, UI rendering |
-| **UI** | `client/index.html` + `client/style.css` | Three-screen SPA (Login → Lobby → Chat), retro pixel theme |
-| **Frontend Server** | `client/serve.py` | HTTPS static file server (FastAPI + uvicorn) |
-| **Certificate Generator** | `generate_certs.py` | Generates RSA-2048 self-signed TLS cert + key |
+| Component | Responsibility |
+| --- | --- |
+| `client/` | Account flow, lobby, chat UI, encryption/decryption, digital signatures, reconnect handling and gamification |
+| `server/server.py` | FastAPI routes, WebSocket connection management, message lifecycle, session authentication and benchmark endpoints |
+| `server/db.py` | SQLite schemas, migrations, connection pooling, account state, room state, session tokens and message-related operations |
+| `server/feed_store.py` | Backend-local Valkey room-message storage and chronological retrieval |
+| `server/db_proxy_server.py` and `server/db_client.py` | Remote access to shared SQLite operations from additional backend instances |
+| `load_balancer/` | Request forwarding, health checks, adaptive routing, fan-out, backpressure and monitoring |
+| `load_generator/` | Concurrent workloads, benchmark metrics, CSV/JSON outputs and result analysis |
 
----
+### Distinct data paths
 
-## Security & Encryption
+The interactive chat and HTTP benchmark endpoints are separate paths:
 
-### End-to-End Message Encryption (AES-GCM)
+| Data or operation | Implementation |
+| --- | --- |
+| Accounts, rooms, XP and session tokens | Shared SQLite state, with a database proxy for remote backend nodes |
+| Interactive WebSocket messages and history | Encrypted message payloads in backend-local Valkey; live delivery via the local connection manager |
+| HTTP load-test ingestion (`POST /message`) | Local in-memory feed and queued, batched SQLite writes |
+| HTTP load-test retrieval (`GET /feed`) | Cached JSON feed snapshots, optionally GZIP-compressed, with a streaming response |
 
+Valkey uses a per-room hash and sorted set for message payloads and chronological ordering. Lua-based atomic insertion and pipelined batches help avoid duplicate message records.
+
+**Important:** WebSocket connection registries and Valkey room stores are local to individual backends. The benchmark write fan-out mechanism does not, by itself, provide cluster-wide WebSocket broadcasting or synchronized interactive chat history.
+
+## Load balancing and performance engineering
+
+### Adaptive backend selection
+
+The Go load balancer combines **Power of Two Choices (P2C)** with latency estimates based on an **Exponentially Weighted Moving Average (EWMA)**.
+
+For ordinary proxied requests, it samples two backends and selects the healthier, lower-scoring candidate. The score incorporates:
+
+- Current in-flight requests.
+- Recent observed response latency, with time decay.
+- Backend CPU utilization.
+- Reported event-loop lag.
+
+Health checks track repeated backend successes and failures, while overload limits and capped connections help protect the proxy from excessive demand.
+
+### Concurrent fan-out writes
+
+For `POST /message` on the HTTP benchmarking path, the load balancer forwards the request concurrently to reachable backends using Go goroutines. It can acknowledge the request after the first successful response while other upstream requests complete in the background.
+
+Ordinary feed reads are routed to a single backend. This design is intended to make local feed copies available across the backend pool while reducing the client-facing latency of fan-out writes.
+
+Fan-out writes are best-effort, not a consensus or quorum replication protocol. A successful first response does not guarantee that every backend accepted the write, and a feed can temporarily omit recent messages.
+
+### Performance optimization techniques
+
+- Atomic counters for concurrent request and backend state tracking.
+- HTTP connection pooling and keep-alive reuse in the Go reverse proxy.
+- Global and per-backend backpressure to control overload.
+- Periodic backend health and resource monitoring.
+- SQLite write-ahead logging (WAL) and pooled connections.
+- Asynchronous message ingestion and batched SQLite writes.
+- Raw ASGI handling of performance-sensitive HTTP endpoints.
+- Bounded in-memory feeds and periodically rebuilt JSON snapshots.
+- Pre-compressed GZIP snapshots and chunked response streaming.
+- Valkey pipelines and atomic Lua-based message deduplication for interactive chat.
+
+## Cryptography and security
+
+PixelChat implements several complementary security mechanisms to demonstrate message encryption, digital signatures and data-integrity checks.
+
+| Mechanism | Purpose |
+| --- | --- |
+| AES-256-GCM | Encrypts message content and voice-message payloads in the browser using a fresh initialization vector |
+| ECDSA P-256 / SHA-256 | Signs encrypted message content and enables signature verification |
+| HMAC-SHA256 | Adds integrity digests to stored encrypted message payloads; the SQLite history path includes HMAC verification |
+| bcrypt | Hashes user passwords before they are stored |
+| One-time session tokens | Authenticates WebSocket joins by consuming a server-issued token |
+| TLS | Supports encrypted HTTPS and WSS transport in development deployments |
+
+### Message lifecycle
+
+```mermaid
+sequenceDiagram
+    participant S as Sender browser
+    participant API as FastAPI backend
+    participant Store as Valkey message store
+    participant R as Recipient browser
+    S->>S: Encrypt payload using AES-GCM
+    S->>S: Sign ciphertext and IV with ECDSA
+    S->>API: Send encrypted payload and signature over WebSocket
+    API->>API: Verify signature and compute integrity digest
+    API->>Store: Store message metadata and ciphertext
+    API->>R: Forward message to intended recipient(s)
+    R->>R: Verify signature and decrypt payload
+    API-->>S: Send delivery status
 ```
-Client (Browser)                          Server
-────────────────                          ──────
-1. Fetch 256-bit key from GET /group-key
-2. Import as CryptoKey (AES-GCM)
-   (key is non-extractable in JS memory)
 
-3. On send:
-   plaintext = user's message text
-   iv = crypto.getRandomValues(12 bytes)   ← fresh random IV per message
-   ciphertext = AES-GCM.encrypt(key, iv, plaintext)
-   → base64url encode both
+### Security scope
 
-4. Sign:
-   material = ciphertext_b64 + iv_b64  (as UTF-8 bytes)
-   signature = ECDSA-P256.sign(privateKey, material)
-   → base64url encode (IEEE P1363 format, 64 bytes)
+PixelChat is an educational implementation, not a production-audited secure messaging protocol. It uses **client-side encryption with a server-managed shared group key**, rather than server-blind end-to-end encryption. The backend has access to that key, and the current group-key endpoint is not authenticated.
 
-5. WS send → { ciphertext, iv, signature, public_key }
-                                          ↓
-                                6. Verify ECDSA signature (P1363→DER)
-                                7. Save encrypted blob to SQLite
-                                   (AES ciphertext stored, NOT plaintext)
-                                8. Compute HMAC-SHA256(ciphertext+iv)
-                                   store as hmac_digest
-                                9. Broadcast to room
+Ordinary uploaded attachments use a separate upload API; they should not be assumed to have the same encryption guarantees as message text or encrypted voice payloads. The HTTP load-test endpoints also process synthetic benchmark messages without the interactive chat's cryptographic workflow.
 
-Client (Browser — all recipients)
-──────────────────────────────────
-10. Receive { ciphertext, iv, signature, public_key }
-11. Verify ECDSA signature client-side (SubtleCrypto)
-12. Decrypt AES-GCM ciphertext → plaintext
-13. Render message bubble with security badge
-```
+Before public deployment, strengthen key distribution, token refresh, endpoint authorization, upload access controls, signature identity binding, integrity verification across all storage paths and TLS certificate validation. Use trusted certificates and keep Valkey and database-proxy services on a restricted network.
 
-### ECDSA Digital Signatures
+## Gamification
 
-- Each user generates a **new ECDSA-P256 key pair** on every login/session start using `SubtleCrypto.generateKey`.
-- The **public key is exported as JWK** and sent to the server on WebSocket join and with every message.
-- The server stores the latest JWK in the `user_keys` table and **verifies every incoming message's signature** before persisting or broadcasting.
-- A signature covers the concatenation of `ciphertext_b64 + iv_b64` (as UTF-8 bytes), ensuring integrity of the encrypted blob.
-- The Python `cryptography` library converts the IEEE P1363 format (r‖s, 64 bytes) to DER for server-side verification.
+XP rewards are awarded for messaging, room creation and participation. User progression is persisted across sessions.
 
-### HMAC-SHA256 Tamper Detection
+| Activity | XP |
+| --- | ---: |
+| Send a message | +10 |
+| Receive a message | +2 |
+| Every tenth message (streak bonus) | +25 |
+| Create a room | +20 |
+| Another user joins the room | +3 |
+| Minute spent in a room (heartbeat) | +5 |
 
-- On every `save_message()` call, the DB layer computes `HMAC-SHA256(ciphertext + iv)` using `HMAC_SECRET` from `.env`.
-- On history load (`get_history()`), every row re-computes the HMAC and compares with the stored `hmac_digest` using `hmac.compare_digest()` (constant-time comparison).
-- Any mismatch marks the message as `tampered: True` and triggers a `🚨 TAMPERED` badge in the UI and a `[SECURITY ALERT]` server log.
+### Rank progression
 
-### TLS / HTTPS
+| Rank | Required XP |
+| --- | ---: |
+| Newbie | 0 |
+| Squire | 200 |
+| Knight | 600 |
+| Champion | 1,500 |
+| Warlord | 4,000 |
+| Legend | 10,000 |
 
-- Both frontend (`serve.py`) and backend (`server.py`) use `uvicorn` with `ssl_keyfile` and `ssl_certfile` pointing to `key.pem` / `cert.pem`.
-- Self-signed RSA-2048 certificates are generated via `generate_certs.py` (Python `cryptography` library).
-- HTTPS is **mandatory** — the Web Crypto API (`SubtleCrypto`) is only available in secure contexts.
+An XP progress bar, rank indicators, themed avatars and animated level-up notifications help make everyday chat feel like an interactive quest.
 
-### Authentication Flow
+## API reference
 
-```
-Register:
-  POST /register { username, password, avatar }
-  → bcrypt.hashpw(password, bcrypt.gensalt()) stored in DB
-  ← { token, username, avatar, xp }
-    token = secrets.token_hex(32)  ← stored in active_sessions dict
-
-Login:
-  POST /login { username, password }
-  → bcrypt.checkpw(password, stored_hash)
-  ← { token, username, avatar, xp }
-
-WebSocket Join:
-  WS send: { type: "join", token, public_key (JWK), room_id }
-  Server: active_sessions.pop(token)  ← token consumed (one-time use)
-  → validate room, register ECDSA key, send history + welcome
-```
-
----
-
-## Database Design
-
-**File:** `server/chat.db` (SQLite, auto-created on first run)
-
-### Tables
-
-#### `messages`
-
-| Column | Type | Description |
-|---|---|---|
-| `id` | INTEGER PK | Auto-increment row ID |
-| `room_id` | TEXT | 6-char room code |
-| `msg_id` | TEXT | Client-generated UUID (stable reference for edits/deletes/replies) |
-| `username` | TEXT | Sender's username |
-| `avatar` | TEXT | Sender's avatar ID |
-| `ciphertext` | TEXT | Base64url AES-GCM ciphertext (**never plaintext**) |
-| `iv` | TEXT | Base64url 12-byte GCM IV |
-| `signature` | TEXT | Base64url ECDSA-P256 signature |
-| `public_key` | TEXT | JSON JWK of sender's ECDSA public key |
-| `timestamp` | TEXT | HH:MM:SS formatted time |
-| `hmac_digest` | TEXT | HMAC-SHA256 hex digest for tamper detection |
-| `sig_valid` | INTEGER | 1=valid, 0=invalid (recorded at receive time) |
-| `reply_to` | TEXT | `msg_id` of parent message (threaded reply) |
-| `is_deleted` | INTEGER | 1=soft-deleted (ciphertext cleared) |
-| `target_user` | TEXT | Non-null = whisper to this username |
-| `is_edited` | INTEGER | 1=message has been edited |
-| `created_at_ts` | REAL | Unix epoch for 5-minute edit window validation |
-| `attachment` | TEXT | JSON attachment metadata (url, fileName, fileType, fileSize) |
-
-#### `users`
-
-| Column | Type | Description |
-|---|---|---|
-| `id` | INTEGER PK | Auto-increment |
-| `username` | TEXT UNIQUE | Case-insensitive unique username |
-| `password_hash` | TEXT | bcrypt hash |
-| `avatar` | TEXT | Avatar ID |
-| `created_at` | TEXT | Registration timestamp |
-| `xp` | INTEGER | Total accumulated XP |
-
-#### `rooms`
-
-| Column | Type | Description |
-|---|---|---|
-| `id` | TEXT PK | 6-char alphanumeric room code |
-| `name` | TEXT | Room display name (max 40 chars) |
-| `created_by` | TEXT | Username of creator |
-| `created_at` | TEXT | Creation timestamp |
-| `is_public` | INTEGER | 1=public (browsable), 0=private (code-only) |
-| `avatar` | TEXT | Room emoji avatar |
-
-#### `user_keys`
-
-| Column | Type | Description |
-|---|---|---|
-| `username` | TEXT PK | Username |
-| `public_key` | TEXT | Latest ECDSA-P256 JWK (JSON) |
-
-### Key Database Functions (db.py)
-
-| Function | Description |
-|---|---|
-| `init_db()` | Creates tables + runs migrations on startup |
-| `save_message(...)` | Persists encrypted message with HMAC |
-| `get_history(room_id, limit, username)` | Returns history with HMAC re-verification and whisper filtering |
-| `delete_message(msg_id, username)` | Soft-delete — sender only |
-| `edit_message(msg_id, username, ...)` | Re-encrypt + re-sign within 5-minute window |
-| `create_user / get_user` | User CRUD |
-| `add_xp / get_user_xp` | Atomic XP increment + read |
-| `create_room / get_room / list_rooms / delete_room` | Room CRUD |
-| `clear_room_history_by_creator` | Bulk-delete messages — creator only |
-| `register_user_key / get_user_key` | ECDSA public key registry |
-
----
-
-## Gamification System
-
-| Action | XP Awarded |
-|---|---|
-| ✉️ Send a message | **+10 XP** |
-| 📥 Receive a message | **+2 XP** |
-| 🔥 Every 10th message sent (streak bonus) | **+25 XP** |
-| 🏰 Create a room | **+20 XP** |
-| 🚪 Someone joins your room | **+3 XP** |
-| ⏱️ Per minute spent in a room (heartbeat) | **+5 XP** |
-
-### Rank Progression
-
-| Emoji | Rank | XP Required |
-|---|---|---|
-| 🌱 | NEWBIE | 0 |
-| 🗡️ | SQUIRE | 200 |
-| 🛡️ | KNIGHT | 600 |
-| 🏆 | CHAMPION | 1,500 |
-| 👑 | WARLORD | 4,000 |
-| ⭐ | LEGEND | 10,000 |
-
-- XP is **persistent** — stored in the `users` table, survives logout, room changes, and server restarts.
-- Rank promotions trigger an **animated level-up toast** ("★ LEVEL UP! ★") and an 8-bit ascending chime.
-- Both the **lobby header** and **chat sidebar** display the XP bar and current rank in real time.
-
----
-
-## WebSocket Message Protocol
-
-All messages are JSON with a `type` field. Transport is `wss://` (encrypted WebSocket over TLS).
-
-### Client → Server
-
-| Type | Key Fields | Description |
-|---|---|---|
-| `join` | `token`, `public_key` (JWK), `room_id` | Authenticate and join a room |
-| `message` | `ciphertext`, `iv`, `signature`, `public_key`, `client_msg_id`, `attachment?`, `reply_to?`, `target_user?` | Send encrypted message (or whisper) |
-| `edit_message` | `msg_id`, `ciphertext`, `iv`, `signature`, `public_key` | Edit own message (within 5 minutes) |
-| `delete_message` | `msg_id` | Soft-delete own message |
-| `typing` | — | Signal composing state to room |
-| `heartbeat` | — | Sent every 60s for passive XP |
-| `clear_room_history` | — | Creator clears all room messages |
-| `delete_room` | — | Creator deletes the room |
-
-### Server → Client
-
-| Type | Key Fields | Description |
-|---|---|---|
-| `system` | `message`, `timestamp`, `room` | Welcome message on join |
-| `join` | `username`, `avatar`, `message`, `timestamp` | User joined notification |
-| `leave` | `username`, `message`, `timestamp` | User left notification |
-| `message` | `msg_id`, `username`, `avatar`, `ciphertext`, `iv`, `signature`, `public_key`, `sig_valid`, `attachment`, `reply_to`, `target_user`, `timestamp` | Broadcast encrypted message |
-| `message_deleted` | `msg_id`, `username` | Tombstone: message was deleted |
-| `message_edited` | `msg_id`, `username`, `ciphertext`, `iv`, `signature`, `public_key`, `sig_valid`, `is_edited` | Edited message payload |
-| `receipt` | `msg_id`, `status` | Delivery receipt (`sent` / `partial` / `delivered_all`) |
-| `userList` | `users` (list of `{username, avatar}`) | Current online players (deduplicated by username) |
-| `history` | `messages` | Full encrypted chat history for new joiner |
-| `room_history_cleared` | `room_id`, `username` | History was cleared by creator |
-| `room_deleted` | `room_id`, `username` | Room was deleted by creator |
-| `xp_update` | `xp`, `gained`, `reason` | Real-time XP notification |
-| `typing` | `username` | Another user is typing |
-| `error` | `message` | Error notification |
-
----
-
-## REST API Reference
-
-### Authentication
-
-| Method | Endpoint | Request Body | Response |
-|---|---|---|---|
-| `POST` | `/register` | `{username, password, avatar}` | `{token, username, avatar, xp}` |
-| `POST` | `/login` | `{username, password}` | `{token, username, avatar, xp}` |
-| `POST` | `/refresh-token` | `{username}` | `{token, username, avatar, xp}` |
-
-### Room Management
-
-| Method | Endpoint | Body / Params | Response |
-|---|---|---|---|
-| `GET` | `/rooms` | — | `{rooms: [...]}` with live `online` counts |
-| `POST` | `/rooms` | `{name, is_public, avatar, created_by}` | `{room_id, name, xp_awarded, ...}` |
-| `GET` | `/rooms/{room_id}` | — | Room metadata or 404 |
-| `DELETE` | `/rooms/{room_id}` | `{username}` | `{ok: true}` (creator only) |
-| `DELETE` | `/rooms/{room_id}/history` | `{username}` | `{ok: true}` (creator only) |
-
-### Files & Utilities
+### Application REST API
 
 | Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/upload` | Upload a file; returns `{url, fileName, fileType, fileSize}` |
-| `GET` | `/uploads/<filename>` | Serve uploaded file (static) |
-| `GET` | `/group-key` | Return AES-256 group key (hex) from `.env` |
-| `GET` | `/users/{username}/xp` | Return user's current XP total |
-| `GET` | `/config.js` | Serve `window.PORT = <backend_port>;` for dynamic client config |
-| `GET` | `/health` | Health check — `{"status": "ok"}` |
+| --- | --- | --- |
+| POST | `/register` | Create a user account |
+| POST | `/login` | Verify credentials and issue a session token |
+| POST | `/refresh-token` | Issue another one-time session token |
+| GET | `/rooms` | List public rooms |
+| POST | `/rooms` | Create a room |
+| GET | `/rooms/{room_id}` | Retrieve room information |
+| DELETE | `/rooms/{room_id}` | Delete a room |
+| DELETE | `/rooms/{room_id}/history` | Clear room history |
+| POST | `/upload` | Upload a file and return metadata |
+| GET | `/uploads/{filename}` | Retrieve an uploaded file |
+| GET | `/group-key` | Retrieve the configured shared AES key (development design) |
+| GET | `/users/{username}/xp` | Retrieve a user's accumulated XP |
 
----
+### WebSocket protocol
 
-## File Attachment Support
+**Endpoint:** `/ws`
 
-Files are uploaded via `POST /upload` before the message is sent. The returned URL is included in the encrypted message payload as the `attachment` field.
+Events are JSON objects with a `type` property. The first client event authenticates the connection and joins a room.
 
-| File Type | Rendering in Chat |
-|---|---|
-| `image/*` | Inline thumbnail; click to open full-size |
-| `video/*` | Inline `<video>` player |
-| `audio/*` | Inline `<audio>` player |
-| Voice memo (`.webm`) | Inline `<audio>` player |
-| PDF / Word / ZIP / other | Download card with file name, type icon, and file size |
+| Direction | Event types |
+| --- | --- |
+| Client → server | `join`, `message`, `edit_message`, `delete_message`, `typing`, `heartbeat`, `clear_room_history`, `delete_room` |
+| Server → client | `system`, `join`, `leave`, `message`, `history`, `userList`, `receipt`, `typing`, `xp_update`, `message_edited`, `message_deleted`, `room_history_cleared`, `room_deleted`, `error` |
 
----
+A delivery receipt indicates server-side forwarding status; it is not proof that a recipient has read or decrypted the message.
 
-## Message Receipt System
+### Benchmark and monitoring APIs
 
-Each sent message gets an emoji receipt that updates when the server's `receipt` event arrives:
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| POST | `/message` | Ingest a synthetic benchmark message |
+| GET | `/feed` | Retrieve the benchmark feed |
+| POST | `/clear` | Clear benchmark message data (destructive; test environments only) |
+| GET | `/health` | Backend liveness and utilization information |
+| GET | `/stats` | Backend CPU, event-loop lag and other statistics |
+| GET | `/lb/health` | Load balancer liveness |
+| GET | `/lb/status` | Backend health, in-flight requests and load scores |
+| GET | `/lb/metrics` | Request totals, failures, dropout and latency percentiles |
 
-| Emoji | Status | Meaning |
-|---|---|---|
-| 😴 | `sent` | Reached server; no other players currently online |
-| 😃 | `partial` | Delivered to some players, but not all |
-| 😎 | `delivered_all` | All players in the room received it |
+## Project structure
 
----
-
-## Project Structure
-
-```
-group-chat-app/
-├── .env                        # Runtime config (gitignored)
-├── .env.example                # Config template — copy to .env
-├── .gitignore
-├── README.md
-├── generate_certs.py           # RSA-2048 self-signed TLS cert generator
-├── cert.pem                    # TLS certificate (generated, gitignored)
-├── key.pem                     # TLS private key (generated, gitignored)
-├── architecture_diagram.jpg    # System architecture reference image
-├── Lab 4.pdf                   # Assignment specification
-│
+```text
+PixelChat-ChatApp/
+├── client/
+│   ├── index.html
+│   ├── style.css
+│   ├── app.js
+│   ├── serve.py
+│   └── sounds/
 ├── server/
-│   ├── server.py               # FastAPI WebSocket + REST API server
-│   │                           #   ├── ConnectionManager (multi-room WS hub)
-│   │                           #   ├── Auth endpoints (/register, /login, /refresh-token)
-│   │                           #   ├── Room endpoints (/rooms CRUD)
-│   │                           #   ├── WebSocket handler (/ws) — full message lifecycle
-│   │                           #   ├── ECDSA-P256 signature verification
-│   │                           #   ├── XP award logic (send/receive/join/heartbeat/streak)
-│   │                           #   └── File upload handler (/upload)
-│   ├── db.py                   # SQLite database layer
-│   │                           #   ├── Schema definition + migration helpers
-│   │                           #   ├── HMAC-SHA256 tamper detection
-│   │                           #   └── All CRUD functions (messages, users, rooms, keys)
-│   ├── requirements.txt        # Python dependencies
-│   ├── chat.db                 # SQLite database file (auto-created)
-│   └── uploads/                # Uploaded files served at /uploads/<uuid>.<ext>
-│
-└── client/
-    ├── index.html              # Three-screen SPA (Login → Lobby → Chat)
-    ├── style.css               # Retro 8-bit pixel dark theme + all component styles
-    ├── app.js                  # All client-side logic:
-    │                           #   ├── SubtleCrypto: AES-GCM encrypt/decrypt
-    │                           #   ├── SubtleCrypto: ECDSA-P256 sign/verify
-    │                           #   ├── WebSocket connect + all message type handlers
-    │                           #   ├── Auth flows (register/login/logout/token refresh)
-    │                           #   ├── Lobby (room creation, search, join by code)
-    │                           #   ├── Chat (send, receive, edit, delete, reply, whisper, @mention)
-    │                           #   ├── Gamification (XP tracking, rank calc, level-up toast)
-    │                           #   ├── Media (voice memo recording, file upload preview)
-    │                           #   ├── Typing indicator + emoji picker
-    │                           #   └── Auto-reconnect with exponential backoff
-    ├── serve.py                # HTTPS static file server (FastAPI + uvicorn)
-    └── sounds/                 # 8-bit retro sound effects
-        ├── coin.mp3            # New message sound
-        ├── pipe.mp3            # User leave sound
-        ├── mushroom.mp3        # User join sound
-        └── mario_start.mp3    # App startup / level-up sound
+│   ├── server.py
+│   ├── db.py
+│   ├── db_client.py
+│   ├── db_proxy_server.py
+│   ├── feed_store.py
+│   └── requirements.txt
+├── load_balancer/
+│   ├── main.go
+│   ├── backend.go
+│   ├── metrics.go
+│   ├── go.mod
+│   └── pprof_patch.patch
+├── load_generator/
+│   ├── main.go
+│   ├── go.mod
+│   ├── plot_results.py
+│   ├── results/
+│   └── plots/
+├── scripts/
+├── .env.example
+├── .gitignore
+├── generate_certs.py
+├── start_backend.sh
+├── LOAD_BALANCER_SETUP.md
+└── README.md
 ```
 
----
+## Getting started
 
-## Environment Configuration
+The following instructions are for local development on Linux. For a multi-machine setup, see [LOAD_BALANCER_SETUP.md](LOAD_BALANCER_SETUP.md) and review the current source and configuration.
 
-Copy `.env.example` to `.env` and fill in secrets:
+### Prerequisites
 
-```env
-# Backend (FastAPI WebSocket server) port
-BACKEND_PORT=5000
+- Python 3.11 or newer
+- Go (a version compatible with the versions specified in the repository's `go.mod` files)
+- Valkey or a compatible Redis server running locally
+- Git and a modern browser with Web Crypto and WebSocket support
 
-# Frontend (static file server) port
-FRONTEND_PORT=3269
-
-# Room cleanup timeout in seconds (default 300)
-CLEANUP_TIMEOUT=300
-
-# 256-bit AES-GCM group key — generate with:
-# python3 -c "import secrets; print(secrets.token_hex(32))"
-AES_GROUP_KEY=<64-hex-chars>
-
-# HMAC-SHA256 secret for database tamper detection — generate with:
-# python3 -c "import secrets; print(secrets.token_hex(32))"
-HMAC_SECRET=<64-hex-chars>
-```
-
-> **Security Note:** Never commit `.env` to version control. It is already listed in `.gitignore`. Both `AES_GROUP_KEY` and `HMAC_SECRET` must be exactly 64 hex characters (32 bytes each).
-
----
-
-## Quick Start (Local)
-
-### 1. Install Dependencies
+### 1. Clone the repository
 
 ```bash
-cd server
-pip install -r requirements.txt
+git clone https://github.com/harshitap1305/PixelChat-ChatApp.git
+cd PixelChat-ChatApp
 ```
 
-### 2. Set Up Environment
+### 2. Create a Python environment and install dependencies
 
 ```bash
-# From the project root
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r server/requirements.txt
+```
+
+For benchmarking and plot generation, install the plotting dependencies as needed:
+
+```bash
+pip install matplotlib pandas numpy
+```
+
+### 3. Configure environment variables
+
+```bash
 cp .env.example .env
-# Edit .env — generate AES_GROUP_KEY and HMAC_SECRET as shown above
 ```
 
-### 3. Generate TLS Certificates
+Generate two independent 32-byte secrets and place them in `.env`:
 
 ```bash
-# From the project root
-python generate_certs.py
-# Outputs: cert.pem and key.pem
+python3 -c "import secrets; print(secrets.token_hex(32))"
+python3 -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-> Required because `SubtleCrypto` only works in HTTPS contexts (secure origins).
+Example local-development settings (replace the placeholder values):
 
-### 4. Start the Backend (Terminal 1)
+```dotenv
+PORT=5000
+BACKEND_PORT=5000
+FRONTEND_PORT=3269
+BACKEND_NAME=backend-1
+
+VALKEY_HOST=127.0.0.1
+VALKEY_PORT=4000
+
+AES_GROUP_KEY=replace_with_64_hex_characters
+HMAC_SECRET=replace_with_a_different_64_hex_character_value
+```
+
+The current backend uses `PORT` for its bind port; the frontend uses `BACKEND_PORT` to locate the backend. Keep these values consistent for a single-server deployment. Do not commit `.env`, database files, private keys or generated credentials.
+
+### 4. Generate TLS certificates
 
 ```bash
-cd server
-python3 server.py
+python3 generate_certs.py
 ```
 
-Server starts on configured `BACKEND_PORT`:
-- **WebSocket**: `wss://0.0.0.0:<BACKEND_PORT>/ws`
-- **API**: `https://0.0.0.0:<BACKEND_PORT>/rooms`, `/login`, `/register`, etc.
-- **Uploads**: `https://0.0.0.0:<BACKEND_PORT>/uploads/<file>`
+For local development, configure the self-signed certificate as trusted in your development browser/environment. Use certificates valid for the intended host/IP; production deployments should use certificates issued by a trusted CA.
 
-### 5. Start the Frontend (Terminal 2)
+### 5. Start Valkey
+
+Run the Valkey-compatible service on the configured host and port before starting the backend. For example, if the Valkey binary is installed:
 
 ```bash
-cd client
-python3 serve.py
+valkey-server --bind 127.0.0.1 --port 4000
 ```
 
-Serves the client at `https://0.0.0.0:<FRONTEND_PORT>`.
+The repository also provides Valkey startup scripts under `scripts/` for the experimental deployment.
 
-### 6. Open in Browser
+### 6. Initialize the local database
 
+On a fresh checkout, initialize SQLite before the backend attempts to restore its benchmark feed:
+
+```bash
+python -c "from dotenv import load_dotenv; load_dotenv('.env'); from server import db; db.init_db()"
 ```
-https://localhost:<FRONTEND_PORT>
+
+### 7. Run the backend
+
+In a terminal from the repository root, with the virtual environment activated:
+
+```bash
+python3 server/server.py
 ```
 
-> On first load, accept the self-signed certificate warning for **both** the frontend and backend ports. The app shows a guided overlay if the backend cert hasn't been accepted yet.
+### 8. Run the frontend
+
+In a separate terminal:
+
+```bash
+source .venv/bin/activate
+python3 client/serve.py
+```
+
+Open **https://localhost:3269/** (or your configured frontend port).
+
+The example uses separate backend and frontend ports. Ensure the development TLS certificates match the hosts you access.
+
+## Distributed deployment
+
+The experimental deployment runs multiple FastAPI instances behind the custom Go load balancer.
+
+| Host | Services |
+| --- | --- |
+| Frontend / proxy node | Frontend static server and Go load balancer |
+| Backend node 1 | FastAPI backend, local Valkey and shared SQLite database proxy |
+| Backend node 2 | FastAPI backend and local Valkey |
+| Backend node 3 | FastAPI backend and local Valkey |
+| Benchmark client | Concurrent Go load generator |
+
+Deployment configuration is controlled through `.env` files and runtime arguments. Backend nodes accessing shared database operations use the `DB_PROXY_URL` configuration; local Valkey instances and local benchmark storage remain separate.
+
+Start the local Valkey services first, then the database proxy, backend instances, load balancer and frontend. The backend and frontend certificates must match the hosts being used.
+
+Build the load balancer:
+
+```bash
+cd load_balancer
+go build -o load_balancer .
+```
+
+Example reverse-proxy startup (replace the example hostnames with your actual backend URLs):
+
+```bash
+./load_balancer \
+  -port 5000 \
+  -backends "https://backend-1:5000,https://backend-2:5000,https://backend-3:5000" \
+  -cert ../cert.pem \
+  -key ../key.pem
+```
+
+The load balancer also supports HTTP mode for isolated benchmark experiments. Browser clients served over HTTPS need a compatible HTTPS/WSS backend endpoint.
+
+For the detailed lab topology, service ports, environment variables and operational steps, see [Load Balancer & Valkey Deployment Guide](LOAD_BALANCER_SETUP.md).
+
+## Load testing and benchmarks
+
+PixelChat includes a Go-based workload generator that supports:
+
+- Write-only, read-only, mixed and health-check workloads.
+- Configurable request count, concurrent workers, simulated users and message sizes.
+- Configurable read/write ratios and inter-request delays.
+- Throughput (successful requests per second), failed requests and dropout rate.
+- P50, P95 and P99 latency measurements.
+- Periodic CPU, Valkey latency and active WebSocket connection measurements.
+- CSV and JSON result files with plotting utilities.
+
+### Running an experiment
+
+```bash
+cd load_generator
+go build -o load_generator .
+
+# Example: mixed benchmark with 80% writes and 20% reads
+./load_generator \
+  -url https://localhost:5000 \
+  -requests 20000 \
+  -concurrency 200 \
+  -experiment local_mixed \
+  -mode mixed \
+  -read-ratio 0.2 \
+  -out ./results
+```
+
+Set the URL to the isolated test backend or load balancer being evaluated. The benchmark endpoints are for synthetic traffic; do not run load tests against unrelated or production services without authorization.
+
+Generate performance plots:
+
+```bash
+python3 plot_results.py \
+  --results results/results.csv \
+  --utilization results/utilization.csv \
+  --out plots/
+```
+
+### Recorded benchmark results
+
+The following results are taken from the repository's [results.csv](load_generator/results/results.csv). These six recorded experiments each used **20,000 HTTP requests and 200 concurrent workers**.
+
+| Workload | Single backend (req/s) | Load-balanced backends (req/s) | Throughput ratio | Single / LB median latency (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Write-only | 353.84 | 445.28 | 1.26× | 488 / 309 |
+| Read-only | 160.83 | 327.68 | 2.04× | 1,080 / 464 |
+| Mixed | 206.30 | 492.55 | 2.39× | 673 / 326 |
+
+| Workload | Single backend dropout | Load-balanced dropout | Single / LB P95 latency (ms) | Single / LB P99 latency (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Write-only | 0.00% | 0.61% | 796 / 901 | 1,147 / 2,354 |
+| Read-only | 0.00% | 0.03% | 1,409 / 1,119 | 1,577 / 2,032 |
+| Mixed | 2.15% | 0.00% | 1,280 / 738 | 3,245 / 1,710 |
+
+In the recorded mixed-workload experiment, the load-balanced deployment achieved **2.39× the throughput** and approximately **51.6% lower median latency** compared with the single-backend experiment, completing all 20,000 requests successfully.
+
+These are historical, environment-specific results for synthetic HTTP requests, not a measurement of concurrent chat users or a guarantee for the current revision. Recorded higher-concurrency experiments also experienced substantial dropout, illustrating the trade-offs and remaining bottlenecks under heavier load.
+
+Experiment output is available in [load_generator/results/](load_generator/results/) and generated visualizations in [load_generator/plots/](load_generator/plots/).
+
+## Limitations and future improvements
+
+PixelChat is a systems engineering and educational project. Potential areas of extension include:
+
+- Cross-node WebSocket delivery and presence synchronization using a shared pub/sub or event service.
+- Durable replication and recovery of missed fan-out writes, with explicit consistency semantics.
+- Per-room or per-recipient authenticated key exchange and rotation.
+- Authenticated key distribution, secure token refresh, stronger authorization and attachment protection.
+- Consistent verification of stored integrity digests across all message storage paths.
+- Rate limiting, upload validation, trusted TLS certificates and private internal service networking.
+- Bounded database-write queues, richer overload metrics and backpressure tuning.
+- Automated integration tests, repeatable benchmarking and failure-recovery experiments.
+
+## Contributing
+
+Contributions, feedback and suggestions are welcome. Open an issue or a pull request to propose improvements to the application, documentation, encryption model, infrastructure or benchmark methodology.
 
 ---
 
-## Multi-Machine Deployment
-
-> **🌐 Deployed at:** [https://10.1.75.51:3269/](https://10.1.75.51:3269/)
-
-1. **Server Machine** — Run both `server/server.py` and `client/serve.py`. Note the machine's LAN IP (`ip addr` on Linux).
-2. **All Client Machines** — Open `https://<SERVER_IP>:<FRONTEND_PORT>/` in any browser.
-3. The frontend fetches `/config.js` which injects `window.BACKEND_PORT`. The client derives the WebSocket URL as `wss://<same-hostname>:<BACKEND_PORT>/ws`. **No client-side configuration needed.**
-
-> New clients may need to accept the self-signed TLS cert for both ports on first visit. The app's certificate overlay guides users through this step automatically.
-
----
-
-## Python Dependencies
-
-```
-fastapi
-uvicorn[standard]
-python-dotenv
-python-multipart
-cryptography
-bcrypt
-```
-
----
-
-*PixelChat — Group Quest v2.0 | CSD Lab 4*
+[GitHub repository](https://github.com/harshitap1305/PixelChat-ChatApp) · [Distributed deployment guide](LOAD_BALANCER_SETUP.md) · [Benchmark results](load_generator/results/results.csv)
