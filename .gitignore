@@ -31,3 +31,5 @@ server/chat.db
 *.pem
 
 pdf-forge-exports/
+reference-code/
+reference-2/

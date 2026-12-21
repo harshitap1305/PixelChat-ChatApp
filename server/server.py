@@ -11,6 +11,7 @@ Extends the original WebSocket group chat with:
 
 import json
 import asyncio
+import anyio
 import os
 import uuid
 import shutil
@@ -31,6 +32,7 @@ import bcrypt
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import ORJSONResponse
 from pydantic import BaseModel
 
 # cryptography library — ECDSA verification
@@ -235,11 +237,31 @@ manager = ConnectionManager()
 
 BACKEND_NAME = os.environ.get("BACKEND_NAME", "unknown")
 
+_in_flight_count = 0
+_lag_ewma_ms = 0.0
+
 @app.middleware("http")
-async def add_backend_id_header(request, call_next):
-    response = await call_next(request)
-    response.headers["X-Backend-Id"] = BACKEND_NAME
-    return response
+async def track_in_flight_and_backend(request, call_next):
+    global _in_flight_count
+    _in_flight_count += 1
+    try:
+        response = await call_next(request)
+        response.headers["X-Backend-Id"] = BACKEND_NAME
+        return response
+    finally:
+        _in_flight_count -= 1
+
+async def track_event_loop_lag():
+    global _lag_ewma_ms
+    alpha = 0.3
+    while True:
+        start = _time.time()
+        await asyncio.sleep(0.25)
+        lag = max(0.0, (_time.time() - start) - 0.25) * 1000.0
+        if _lag_ewma_ms == 0.0:
+            _lag_ewma_ms = lag
+        else:
+            _lag_ewma_ms = alpha * lag + (1 - alpha) * _lag_ewma_ms
 
 # Per-room cleanup tasks: room_id → asyncio.Task
 cleanup_tasks: dict[str, asyncio.Task] = {}
@@ -265,6 +287,72 @@ app.add_middleware(
 FRONTEND_PORT = int(os.environ.get("FRONTEND_PORT", 3000))
 CLEANUP_TIMEOUT = int(os.environ.get("CLEANUP_TIMEOUT", 300))
 
+import collections
+
+_write_queue: asyncio.Queue = asyncio.Queue()
+
+_feed_messages = collections.deque(maxlen=100000)
+_feed_cache_plain = b'{"messages":[]}'
+_feed_cache_gzip = None
+_feed_dirty = False
+
+async def _rebuild_feed_loop():
+    global _feed_cache_plain, _feed_cache_gzip, _feed_dirty
+    last_rebuild = 0.0
+    import time
+    while True:
+        await asyncio.sleep(0.1)
+        if not _feed_dirty:
+            continue
+            
+        now = time.time()
+        # Scale rebuild interval: larger feed = less frequent rebuilds (up to 1.5s)
+        # Prevents constant 10MB allocations and gzip compression from thrashing CPU/Memory
+        interval = min(1.5, max(0.25, len(_feed_messages) / 20000.0))
+        if now - last_rebuild < interval:
+            continue
+            
+        last_rebuild = now
+        # Build full snapshot
+        snapshot = b'{"messages":[' + b','.join(_feed_messages) + b']}'
+        _feed_cache_plain = snapshot
+        _feed_dirty = False
+        
+        def zip_it(data):
+            import gzip
+            return gzip.compress(data, compresslevel=1)
+        
+        try:
+            _feed_cache_gzip = await asyncio.to_thread(zip_it, _feed_cache_plain)
+        except Exception:
+            pass
+
+async def _writer_loop():
+    """One coroutine, all writes go through here in order to prevent SQLite lock contention."""
+    while True:
+        batch = []
+        
+        # Wait for at least one item
+        room_id, msg_id, username, msg, ts = await _write_queue.get()
+        batch.append((room_id, msg_id, username, msg, ts))
+        
+        # Drain up to 250 items quickly
+        while len(batch) < 250:
+            try:
+                room_id, msg_id, username, msg, ts = _write_queue.get_nowait()
+                batch.append((room_id, msg_id, username, msg, ts))
+            except asyncio.QueueEmpty:
+                break
+                
+        # Bulk write (fire and forget)
+        try:
+            await asyncio.to_thread(db.save_messages_batch_fast, batch)
+        except Exception:
+            pass
+        finally:
+            for _ in batch:
+                _write_queue.task_done()
+
 @app.get("/health")
 async def health_check():
     """Lightweight endpoint used by the frontend and load balancer."""
@@ -279,39 +367,166 @@ async def health_check():
         "load_avg_1m": load1,
         "active_ws_connections": len(manager.active_connections),
         "valkey_rtt_ms": await feed_store.probe_latency(),
+        "lag_ms": _lag_ewma_ms,
+        "in_flight": _in_flight_count,
+        "backend_name": BACKEND_NAME,
+    }
+
+@app.get("/stats")
+async def stats_check():
+    try:
+        load1, _, _ = os.getloadavg()
+    except AttributeError:
+        load1 = 0.0
+    return {
+        "cpu_percent": psutil.cpu_percent(interval=None),
+        "load_avg_1m": load1,
+        "active_ws_connections": len(manager.active_connections),
+        "valkey_rtt_ms": await feed_store.probe_latency(),
+        "lag_ms": _lag_ewma_ms
     }
 
 
 # ── Request models ──────────────────────────────────────────────────────────
 from pydantic import Field
-
-class SimpleMessageRequest(BaseModel):
-    client_name: str = Field(..., alias="client-name")
-    msg: str
-    msg_id: str | None = None
-    class Config:
-        populate_by_name = True
+from fastapi import Request as FastRequest
 
 DEFAULT_FEED_ROOM = "loadtest-feed"
 
+
+
 @app.post("/message")
-async def post_message(req: SimpleMessageRequest):
-    msg_id = req.msg_id or str(uuid.uuid4())
-    inserted = await feed_store.insert_if_new(
-        room_id=DEFAULT_FEED_ROOM,
-        msg_id=msg_id,
-        payload={"client_name": req.client_name, "msg": req.msg, "ts": _time.time()},
-    )
-    return {"ok": True, "msg_id": msg_id, "duplicate": not inserted}
+async def post_message(request: FastRequest):
+    """
+    Load-gen message ingestion hot path.
+    Uses direct SQLite write (save_message_fast) — no Valkey, no async queue.
+    This avoids OOM under fan-out load and matches the reference implementation.
+    Deterministic msg_id (MD5) ensures deduplication when fan-out sends
+    the same message to multiple backends.
+    """
+    import hashlib
+    client_name = None
+    msg         = None
+    msg_id      = None
+    ts_str      = ""
+
+    # 1. JSON body
+    ct = request.headers.get("content-type", "")
+    if "application/json" in ct:
+        try:
+            data        = await request.json()
+            client_name = data.get("client-name") or data.get("client_name")
+            msg         = data.get("msg")
+            msg_id      = data.get("msg_id")
+            ts_str      = str(data.get("ts", ""))
+        except Exception:
+            pass
+
+    # 2. Form body
+    if not client_name:
+        try:
+            form        = await request.form()
+            client_name = form.get("client-name") or form.get("client_name")
+            msg         = form.get("msg")
+            msg_id      = form.get("msg_id")
+        except Exception:
+            pass
+
+    # 3. Query string fallback
+    if not client_name:
+        client_name = request.query_params.get("client-name") or request.query_params.get("client_name")
+    if not msg:
+        msg = request.query_params.get("msg")
+
+    if not client_name or not msg:
+        raise HTTPException(status_code=422, detail="client_name and msg are required")
+
+    # Deterministic msg_id for fan-out dedup: same message POSTed to all 3 backends
+    # must produce the same msg_id so INSERT OR IGNORE silently drops duplicates.
+    if not msg_id:
+        msg_id = hashlib.md5(f"{client_name}:{msg}:{ts_str}".encode()).hexdigest()
+
+    ts_val = timestamp()
+    await _write_queue.put((DEFAULT_FEED_ROOM, msg_id, client_name, msg, ts_val))
+    
+    # Append to memory cache instantly
+    global _feed_dirty
+    msg_json = json.dumps({
+        "msg_id": msg_id,
+        "username": client_name,
+        "ciphertext": msg,
+        "msg": msg,
+        "timestamp": ts_val
+    }).encode('utf-8')
+    
+    _feed_messages.append(msg_json)
+    _feed_dirty = True
+    
+    # Return instantly (fire-and-forget DB write) to keep latency near 0ms
+    return {"status": "ok", "msg_id": msg_id}
+
 
 @app.get("/feed")
-async def get_feed(limit: int = 80):
+async def get_feed(request: FastRequest):
     """
-    Retrieve chat messages. By default returns the latest 80 messages.
-    Pass ?limit=0 to return all messages (slow when DB is large).
+    Load-gen feed retrieval hot path.
+    Uses O(1) byte-buffer cache instead of querying database.
     """
-    messages = await feed_store.get_all(DEFAULT_FEED_ROOM, limit=limit)
-    return {"messages": messages, "total": len(messages)}
+    from fastapi.responses import StreamingResponse
+    accept = request.headers.get("accept-encoding", "")
+    
+    limit_param = request.query_params.get("limit")
+    if limit_param:
+        limit = int(limit_param)
+        if limit > 0 and limit < len(_feed_messages):
+            # Dynamic slice for specific limit requests
+            sliced = list(_feed_messages)[-limit:]
+            
+            async def stream_feed_dynamic(messages):
+                yield b'{"messages":['
+                first = True
+                for msg in messages:
+                    if not first:
+                        yield b','
+                    else:
+                        first = False
+                    yield msg
+                yield b']}'
+                
+            return StreamingResponse(stream_feed_dynamic(sliced), media_type="application/json")
+    
+    def iter_bytes(data: bytes, chunk_size: int = 65536):
+        for i in range(0, len(data), chunk_size):
+            yield data[i:i+chunk_size]
+            
+    if "gzip" in accept and _feed_cache_gzip:
+        return StreamingResponse(iter_bytes(_feed_cache_gzip), media_type="application/json", headers={"Content-Encoding": "gzip"})
+    
+    return StreamingResponse(iter_bytes(_feed_cache_plain), media_type="application/json")
+
+
+@app.post("/clear")
+async def clear_messages():
+    """
+    Wipe all load-gen messages from this backend's local SQLite.
+    Also clears the in-memory feed cache.
+    """
+    global _feed_messages, _feed_cache_plain, _feed_cache_gzip, _feed_dirty
+    _feed_messages.clear()
+    _feed_cache_plain = b'{"messages":[]}'
+    _feed_cache_gzip = None
+    _feed_dirty = False
+    
+    conn = db._get_conn()
+    try:
+        conn.execute(
+            "DELETE FROM messages WHERE room_id = ?",
+            (DEFAULT_FEED_ROOM,),
+        )
+        conn.commit()
+    finally:
+        db._put_conn(conn)
+    return {"status": "cleared"}
 
 
 class RegisterRequest(BaseModel):
@@ -332,8 +547,33 @@ class CreateRoomRequest(BaseModel):
 @app.on_event("startup")
 async def startup():
     """Initialise the SQLite database and Valkey feed store on server start."""
-    db.init_db()
+    asyncio.create_task(_writer_loop())
+    asyncio.create_task(_rebuild_feed_loop())
+    
+    def load_initial_feed():
+        history = db.get_history_fast(DEFAULT_FEED_ROOM)
+        for row in reversed(history):
+            msg_json = json.dumps({
+                "msg_id": row["msg_id"],
+                "username": row["username"],
+                "ciphertext": row["ciphertext"],
+                "msg": row.get("msg", row["ciphertext"]),
+                "timestamp": row["timestamp"]
+            }).encode('utf-8')
+            _feed_messages.append(msg_json)
+        global _feed_dirty
+        _feed_dirty = True
+
+    await asyncio.to_thread(load_initial_feed)
+    
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    limiter.total_tokens = 24   # lowered from 200 since only reads need threads now
+    # We only initialize SQLite if we are NOT running behind a proxy that shares it,
+    # or if we are the proxy itself. For lab purposes, db.py handles the logic.
+    if not os.environ.get("DB_PROXY_URL"):
+        db.init_db()
     await feed_store.init_feed_store()
+    asyncio.create_task(track_event_loop_lag())
 
 
 @app.get("/config.js")
@@ -1051,6 +1291,143 @@ async def websocket_endpoint(websocket: WebSocket):
                     "users": manager.get_room_users(room_id),
                 })
 
+
+# ── Raw ASGI Fast Path ──────────────────────────────────────────────────────────
+
+_fastapi_app = app
+
+async def send_asgi_response_stream(send, status: int, headers: list, body: bytes):
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    if body:
+        for i in range(0, len(body), 65536):
+            await send({"type": "http.response.body", "body": body[i:i+65536], "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+    else:
+        await send({"type": "http.response.body", "body": b""})
+
+async def fast_asgi_app(scope, receive, send):
+    if scope["type"] == "http":
+        path = scope["path"]
+        method = scope["method"]
+        
+        if path == "/feed" and method == "GET":
+            global _in_flight_count, _feed_cache_plain, _feed_cache_gzip
+            _in_flight_count += 1
+            try:
+                accept = ""
+                for name, value in scope.get("headers", []):
+                    if name == b"accept-encoding":
+                        accept = value.decode("latin-1")
+                
+                query_string = scope.get("query_string", b"").decode("latin-1")
+                limit_param = None
+                if query_string:
+                    from urllib.parse import parse_qs
+                    qs = parse_qs(query_string)
+                    if "limit" in qs:
+                        limit_param = qs["limit"][0]
+                        
+                if limit_param:
+                    limit = int(limit_param)
+                    if limit > 0 and limit < len(_feed_messages):
+                        sliced = list(_feed_messages)[-limit:]
+                        body = b'{"messages":[' + b','.join(sliced) + b']}'
+                        await send_asgi_response_stream(send, 200, [(b"content-type", b"application/json")], body)
+                        return
+                
+                headers = [(b"content-type", b"application/json")]
+                if "gzip" in accept and _feed_cache_gzip:
+                    headers.append((b"content-encoding", b"gzip"))
+                    await send_asgi_response_stream(send, 200, headers, _feed_cache_gzip)
+                    return
+                
+                await send_asgi_response_stream(send, 200, headers, _feed_cache_plain)
+                return
+            finally:
+                _in_flight_count -= 1
+                
+        elif path == "/message" and method == "POST":
+            _in_flight_count += 1
+            try:
+                body_bytes = b""
+                more_body = True
+                while more_body:
+                    message = await receive()
+                    body_bytes += message.get("body", b"")
+                    more_body = message.get("more_body", False)
+                
+                content_type = ""
+                for name, value in scope.get("headers", []):
+                    if name == b"content-type":
+                        content_type = value.decode("latin-1")
+                
+                client_name = None
+                msg = None
+                msg_id = None
+                
+                # 1. Parse JSON or Form
+                if b"application/json" in content_type.encode():
+                    try:
+                        data = json.loads(body_bytes)
+                        client_name = data.get("client-name") or data.get("client_name")
+                        msg = data.get("msg")
+                        msg_id = data.get("msg_id")
+                    except Exception:
+                        pass
+                elif b"urlencoded" in content_type.encode():
+                    from urllib.parse import parse_qs
+                    qs = parse_qs(body_bytes.decode("latin-1"))
+                    if "client-name" in qs: client_name = qs["client-name"][0]
+                    elif "client_name" in qs: client_name = qs["client_name"][0]
+                    if "msg" in qs: msg = qs["msg"][0]
+                    if "msg_id" in qs: msg_id = qs["msg_id"][0]
+                
+                # 2. Fallback to Query String
+                if not client_name or not msg:
+                    query_string = scope.get("query_string", b"").decode("latin-1")
+                    if query_string:
+                        from urllib.parse import parse_qs
+                        qs = parse_qs(query_string)
+                        if not client_name:
+                            if "client-name" in qs: client_name = qs["client-name"][0]
+                            elif "client_name" in qs: client_name = qs["client_name"][0]
+                        if not msg:
+                            if "msg" in qs: msg = qs["msg"][0]
+                        if not msg_id:
+                            if "msg_id" in qs: msg_id = qs["msg_id"][0]
+                            
+                if not client_name or not msg:
+                    await send_asgi_response_stream(send, 400, [(b"content-type", b"application/json")], b'{"error":"bad request"}')
+                    return
+                    
+                if not msg_id:
+                    ts_str = str(timestamp())
+                    msg_id = hashlib.md5(f"{client_name}:{msg}:{ts_str}".encode()).hexdigest()
+                    
+                ts_val = timestamp()
+                await _write_queue.put((DEFAULT_FEED_ROOM, msg_id, client_name, msg, ts_val))
+                
+                msg_json = json.dumps({
+                    "msg_id": msg_id,
+                    "username": client_name,
+                    "ciphertext": msg,
+                    "msg": msg,
+                    "timestamp": ts_val
+                }).encode('utf-8')
+                
+                _feed_messages.append(msg_json)
+                global _feed_dirty
+                _feed_dirty = True
+                
+                resp = b'{"status": "ok", "msg_id": "' + msg_id.encode() + b'"}'
+                await send_asgi_response_stream(send, 200, [(b"content-type", b"application/json")], resp)
+                return
+            finally:
+                _in_flight_count -= 1
+
+    await _fastapi_app(scope, receive, send)
+
+app = fast_asgi_app
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 

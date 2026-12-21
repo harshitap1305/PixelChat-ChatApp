@@ -25,7 +25,7 @@ fi
 
 cd "$(dirname "$0")"
 
-BACKEND_NAME="${BACKEND_NAME:-backend}"
+export BACKEND_NAME="${BACKEND_NAME:-backend}"
 PORT="${PORT:-5000}"
 
 echo "========================================================"
@@ -47,9 +47,15 @@ if [ -n "$DB_PROXY_URL" ]; then
     cp server/db_client.py "$TMPDIR_SHIM/db.py"
 
     # Run server.py with the shim at the front of the Python path
-    PYTHONPATH="$TMPDIR_SHIM:${PYTHONPATH:-}" python3 -m server.server
+    until PYTHONPATH="$TMPDIR_SHIM:${PYTHONPATH:-}" python3 -m server.server; do
+        echo "[!] Backend crashed (exit $?) — restarting in 2s..."
+        sleep 2
+    done
 else
     echo "  DB mode: LOCAL SQLite at ${DB_PATH:-server/chat.db}"
     echo "========================================================"
-    python3 -m server.server
+    until python3 -m server.server; do
+        echo "[!] Backend crashed (exit $?) — restarting in 2s..."
+        sleep 2
+    done
 fi
